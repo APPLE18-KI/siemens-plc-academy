@@ -255,6 +255,11 @@ export interface LadderPlcRuntime extends PlcRuntime {
   isTracePaused(): boolean;
   clearTrace(): void;
   getSnapshot(): LadderRuntimeSnapshot;
+  cloneInternalState?(): {
+    edges: Record<string, boolean>;
+    timers: Record<string, IecTimerState>;
+    counters: Record<string, IecCounterState>;
+  };
   getCpuInfo(): CpuInfo;
   setForce(name: string, value: TagValue | undefined): void;
   clearForces(): void;

@@ -525,6 +525,17 @@ export function createLadderRuntime(options: CreateLadderRuntimeOptions): Ladder
       notifyAll();
     },
     getSnapshot: buildSnapshot,
+    cloneInternalState() {
+      const timers: Record<string, typeof internal.timers[string]> = {};
+      for (const [k, v] of Object.entries(internal.timers)) timers[k] = { ...v };
+      const counters: Record<string, typeof internal.counters[string]> = {};
+      for (const [k, v] of Object.entries(internal.counters)) counters[k] = { ...v };
+      return {
+        edges: { ...internal.edges },
+        timers,
+        counters,
+      };
+    },
     subscribe(listener) {
       legacyListeners.add(listener);
       return () => {

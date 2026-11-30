@@ -233,14 +233,18 @@ export const FieldPanel: React.FC<FieldPanelProps> = memo(function FieldPanel({
                 onPointerDown={handlePointerDown}
                 onPointerUp={handlePointerUp}
                 onPointerLeave={() => {
-                  if (useMomentary && isActuated) onSetInput(meta.tag, releasedVal);
+                  if (useMomentary && isActuated && !releaseTimersRef.current[meta.tag]) {
+                    handlePointerUp();
+                  }
                 }}
                 onPointerCancel={handlePointerUp}
                 onClick={handleClick}
                 onKeyDown={handleKeyDown}
                 onKeyUp={handleKeyUp}
                 onBlur={() => {
-                  if (useMomentary && isActuated) onSetInput(meta.tag, releasedVal);
+                  if (useMomentary && isActuated && !releaseTimersRef.current[meta.tag]) {
+                    onSetInput(meta.tag, releasedVal);
+                  }
                 }}
                 onContextMenu={(e) => e.preventDefault()}
                 aria-pressed={isActuated}

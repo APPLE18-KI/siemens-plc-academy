@@ -151,6 +151,18 @@ export const LessonReaderPage: React.FC = () => {
 
   const currentNote = lesson ? allNotes[lesson.id] : undefined;
 
+  useEffect(() => {
+    if (!cheatSheetOpen) {
+      setCopyToast('');
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCheatSheetOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cheatSheetOpen]);
+
   const handleCopyCheatSheet = useCallback(async () => {
     if (!lesson) return;
     const md = buildLessonCheatSheetMarkdown(lesson, currentChapter, currentNote?.text ?? '');
@@ -159,7 +171,10 @@ export const LessonReaderPage: React.FC = () => {
       haptic('success');
       setCopiedCard(true);
       setCopyToast('已复制本讲 Markdown 速查卡，可直接粘贴到飞书、Notion 或 Obsidian。');
-      window.setTimeout(() => setCopiedCard(false), 2400);
+      window.setTimeout(() => {
+        setCopiedCard(false);
+        setCopyToast('');
+      }, 2800);
     } else {
       haptic('error');
       setCopyToast('复制失败，请检查浏览器剪贴板权限。');

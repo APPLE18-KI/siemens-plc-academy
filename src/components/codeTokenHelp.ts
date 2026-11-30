@@ -157,6 +157,13 @@ const STATIC_HELP: Record<string, Omit<CodeTokenInfo, 'token'>> = {
     title: 'F_TRIG / N_TRIG：只在信号由 1 变 0 的瞬间输出 1 个周期',
     summary: '常用于“工件刚刚离开光电开关的瞬间”触发下料动作或计件。',
   },
+  N_TRIG: {
+    badge: '下降沿检测',
+    title: 'N_TRIG：能流由 1 变 0 的瞬间导通一个扫描周期',
+    summary: '梯形图中的下降沿检测指令，需配独立布尔存储位记住上一周期状态，常用于工件离开检测。',
+    linkTo: '/learn/l06-interlock-edge',
+    linkLabel: '看第 6 讲：互锁与边沿检测',
+  },
   NORM_X: {
     badge: '模拟量归一化',
     title: 'NORM_X：把 0..27648 原始整数压成 0.0..1.0 的小数比例',
@@ -274,6 +281,40 @@ export function lookupCodeToken(rawToken: string): CodeTokenInfo | null {
   const hit = STATIC_HELP[lookupKey];
   if (hit) {
     return { token: bracketMatch ? bracketMatch[1] : cleaned, ...hit };
+  }
+
+  // 5. 识别博途块内局部变量前缀（#inst... / #stat... / #i... / #q... / #temp...）
+  if (/^#[A-Za-z_][A-Za-z0-9_]*$/.test(cleaned)) {
+    const low = cleaned.toLowerCase();
+    if (low.startsWith('#inst')) {
+      return {
+        token: cleaned,
+        badge: 'FB 多重背景实例',
+        title: `${cleaned}：块内私有背景实例（Multi-Instance）`,
+        summary: '前缀 # 表示块内局部变量，#inst 通常用于在 FB 的 Static 区嵌套调用 TON/TOF/CTU 等子功能块，数据自动随父 FB 的背景 DB 持久化保存。',
+        linkTo: '/learn/l10-fc-fb-instance-db',
+        linkLabel: '看第 14 讲：FC/FB 与背景 DB',
+      };
+    }
+    if (low.startsWith('#stat')) {
+      return {
+        token: cleaned,
+        badge: 'FB 静态变量 (Static)',
+        title: `${cleaned}：跨周期保持记忆的静态变量`,
+        summary: '存于 FB 背景 DB 中，PLC 下一个扫描周期依然保留上次值，适合做步序状态机、故障锁存与边沿记忆。',
+        linkTo: '/learn/l10-fc-fb-instance-db',
+        linkLabel: '看第 14 讲：Static 静态记忆',
+      };
+    }
+    return {
+      token: cleaned,
+      badge: '块接口局部变量 (#)',
+      title: `${cleaned}：FC / FB 内部接口变量`,
+      summary: '西门子博途规定所有块内接口变量（Input / Output / InOut / Static / Temp）前自动加 # 号，与带双引号的全局变量区分。',
+      tip: '命名习惯：#i 表示输入、#q 表示输出、#stat 表示静态记忆、#temp 表示临时变量（Temp 用前务必先赋值！）。',
+      linkTo: '/learn/l10-fc-fb-instance-db',
+      linkLabel: '看第 14 讲：块接口规范',
+    };
   }
 
   return null;

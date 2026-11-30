@@ -87,8 +87,11 @@ export const PresetSimulator: React.FC<PresetSimulatorProps> = ({
     });
   }, [presetId, snapshot.metrics.running, snapshot.fieldInputs, snapshot.fieldOutputs, snapshot.tags]);
 
+  const [stepVisualized, setStepVisualized] = useState(false);
+
   const handleToggleRun = useCallback(() => {
     const isRunning = runtime.getMetrics?.().running ?? true;
+    setStepVisualized(false);
     runtime.setRunning?.(!isRunning);
   }, [runtime]);
 
@@ -97,9 +100,11 @@ export const PresetSimulator: React.FC<PresetSimulatorProps> = ({
       runtime.setRunning?.(false);
     }
     runtime.singleScan(intervalMs);
+    setStepVisualized(true);
   }, [runtime, intervalMs]);
 
   const handleReset = useCallback(() => {
+    setStepVisualized(false);
     runtime.reset();
   }, [runtime]);
 
@@ -191,13 +196,13 @@ export const PresetSimulator: React.FC<PresetSimulatorProps> = ({
             {embeddedTab === 'lad' && (
               <>
                 <p className="plc-sim-swipe-hint">梯形图较宽，可左右滑动查看；点带 %I 的触点也能切换输入</p>
-                <TiaLegend monitoring={snapshot.metrics.running} />
+                <TiaLegend monitoring={snapshot.metrics.running || stepVisualized} />
                 <TiaLadder
                   program={preset.program}
                   tagDefs={preset.tagDefs}
                   tags={snapshot.tags}
                   evalSnapshot={snapshot.evalSnapshot}
-                  monitoring={snapshot.metrics.running}
+                  monitoring={snapshot.metrics.running || stepVisualized}
                   compact
                   onToggleInputTag={handleToggleInputFromSvg}
                 />
@@ -313,13 +318,13 @@ export const PresetSimulator: React.FC<PresetSimulatorProps> = ({
               <span className="hint-narrow">左右滑动查看完整梯形图；按钮和指示灯在上方</span>
             </span>
           </div>
-          <TiaLegend monitoring={snapshot.metrics.running} />
+          <TiaLegend monitoring={snapshot.metrics.running || stepVisualized} />
           <TiaLadder
             program={preset.program}
             tagDefs={preset.tagDefs}
             tags={snapshot.tags}
             evalSnapshot={snapshot.evalSnapshot}
-            monitoring={snapshot.metrics.running}
+            monitoring={snapshot.metrics.running || stepVisualized}
             onToggleInputTag={handleToggleInputFromSvg}
           />
         </div>

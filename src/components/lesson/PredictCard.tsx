@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Compass, HelpCircle, Lightbulb, Sparkles, XCircle } from 'lucide-react';
 import { haptic } from '../../app/native/platform';
 
@@ -28,6 +28,9 @@ export const PredictCard: React.FC<PredictCardProps> = ({
   simHint,
 }) => {
   const [picked, setPicked] = useState<number | null>(null);
+  useEffect(() => {
+    setPicked(null);
+  }, [question, title]);
   const revealed = picked !== null;
   const isRight = picked === answer;
 

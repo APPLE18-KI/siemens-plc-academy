@@ -220,6 +220,8 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
   });
   const [coachTriedInput, setCoachTriedInput] = useState(false);
   const [coachTriedStepOrStop, setCoachTriedStepOrStop] = useState(false);
+  const [stepVisualized, setStepVisualized] = useState(false);
+  const microCommittedRef = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
   const focusTimer = useRef<number | undefined>(undefined);
@@ -289,6 +291,14 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
     return () => window.clearTimeout(t);
   }, [mresArmed]);
 
+  const commitMicroCycleOnce = useCallback(() => {
+    if (microCommittedRef.current) return false;
+    microCommittedRef.current = true;
+    runtime.singleScan(intervalMs);
+    setStepVisualized(true);
+    return true;
+  }, [runtime, intervalMs]);
+
   const doMicroStep = useCallback(() => {
     if (running) {
       runtime.setRunning?.(false);
@@ -296,8 +306,10 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
     haptic('tap');
     setTab('ob1');
     setCoachTriedStepOrStop(true);
+    setStepVisualized(true);
 
     if (!microFrames) {
+      microCommittedRef.current = false;
       const trace = buildCycleMicroTrace(
         preset.program,
         defs,
@@ -307,6 +319,7 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
         cpu.forces,
         intervalMs,
         snapshot.metrics.cycleCount + 1,
+        runtime.cloneInternalState?.(),
       );
       setMicroFrames(trace);
       setMicroIdx(0);
@@ -321,35 +334,44 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
       const frame = microFrames[nextIdx];
       setFocusedNetwork(frame.networkNumber);
       if (frame.kind === 'PIQ') {
-        // 走到最后一步 PIQ 写回时，真正提交该周期到 CPU 运行时，保证状态完全同步！
-        runtime.singleScan(intervalMs);
-        say('已刷写 PIQ 至外部输出端子！本周期 X 光拆解完成，继续点可开始下一周期。');
+        const committed = commitMicroCycleOnce();
+        say(
+          committed
+            ? '已刷写 PIQ 至外部输出端子！本周期 X 光拆解完成，继续点可开始下一周期。'
+            : '当前正在回看本周期 ③ PIQ 刷写结果；继续点「前进半步」可开启下一周期。',
+        );
       } else if (frame.networkNumber !== null) {
         say(`X 光聚焦程序段 ${frame.networkNumber}（共 ${preset.program.networks.length} 段）。`);
       }
       return;
     }
 
-    // 已经走完本周期，立即基于最新快照开启下一个周期的 X 光微步
+    // 已经走完本周期：若此前跳过了 PIQ 提交，先补提交一次再开启下一周期
+    commitMicroCycleOnce();
+    const latestSnap = runtime.getSnapshot();
+    microCommittedRef.current = false;
     const trace = buildCycleMicroTrace(
       preset.program,
       defs,
-      snapshot.tags,
-      snapshot.fieldInputs,
-      snapshot.fieldOutputs,
-      cpu.forces,
+      latestSnap.tags,
+      latestSnap.fieldInputs,
+      latestSnap.fieldOutputs,
+      latestSnap.cpu.forces,
       intervalMs,
-      snapshot.metrics.cycleCount + 1,
+      latestSnap.metrics.cycleCount + 1,
+      runtime.cloneInternalState?.(),
     );
     setMicroFrames(trace);
     setMicroIdx(0);
     setFocusedNetwork(trace[0]?.networkNumber ?? null);
-  }, [running, runtime, microFrames, microIdx, preset.program, defs, snapshot, cpu.forces, intervalMs, say]);
+  }, [running, runtime, microFrames, microIdx, preset.program, defs, snapshot, cpu.forces, intervalMs, say, commitMicroCycleOnce]);
 
   const activeMicroFrame = microFrames ? microFrames[microIdx] ?? null : null;
 
   const doRun = useCallback(() => {
     setMicroFrames(null);
+    setStepVisualized(false);
+    microCommittedRef.current = false;
     if (running || starting) return;
     haptic('success');
     setStarting(true);
@@ -364,6 +386,9 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
     if (!running) return;
     haptic('press');
     setCoachTriedStepOrStop(true);
+    setStepVisualized(false);
+    setMicroFrames(null);
+    microCommittedRef.current = false;
     runtime.setRunning?.(false);
   }, [running, runtime]);
 
@@ -373,8 +398,11 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
     }
     haptic('tap');
     setCoachTriedStepOrStop(true);
+    setMicroFrames(null);
+    microCommittedRef.current = false;
     runtime.singleScan(intervalMs);
-    say('已执行单步 OB1 扫描（PII → OB1 → PIQ）。');
+    setStepVisualized(true);
+    say('已执行单步 OB1 扫描（PII → OB1 → PIQ），当前梯形图保留本次扫描能流。');
   }, [running, runtime, intervalMs, say]);
 
   const doMres = useCallback(() => {
@@ -390,6 +418,9 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
       return;
     }
     setMresArmed(false);
+    setMicroFrames(null);
+    setStepVisualized(false);
+    microCommittedRef.current = false;
     runtime.memoryReset();
     haptic('success');
     say('存储器复位完成：数据回到初始值，诊断缓冲区保留。');
@@ -721,6 +752,12 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
                 onClick={() => {
                   setMicroIdx(i);
                   setFocusedNetwork(f.networkNumber);
+                  if (f.kind === 'PIQ') {
+                    const committed = commitMicroCycleOnce();
+                    if (committed) {
+                      say('已刷写 PIQ 至外部输出端子！本周期 X 光拆解完成。');
+                    }
+                  }
                 }}
               >
                 {f.kind === 'PII' ? '① PII 锁存' : f.kind === 'PIQ' ? '③ PIQ 刷写' : `② NW${f.networkNumber}`}
@@ -747,8 +784,8 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
         </section>
       )}
 
-      {/* ── 新手 30 秒跟做引导条（可一键收起） ── */}
-      {!hideCoach ? (
+      {/* ── 新手 30 秒跟做引导条（3 步聚焦导览开启时自动让位，避免重复遮挡） ── */}
+      {!hideCoach && spotlightStep === null ? (
         <section className="ps-coach-bar" aria-label="仿真新手三步引导">
           <div className="ps-coach-head">
             <strong>第一次用仿真台？跟着做这 3 步就能看懂：</strong>
@@ -885,16 +922,24 @@ export const PlcsimWorkbench: React.FC<{ presetId: SimPresetId }> = ({ presetId 
               <button type="button" className={`ps-btn ghost${monitor ? ' on' : ''}`} aria-pressed={monitor} onClick={() => setMonitor((v) => !v)}>
                 <Glasses size={15} /> {monitor ? '监视：开' : '监视：关'}
               </button>
-              <TiaLegend monitoring={monitor && running} />
+              <TiaLegend monitoring={monitor && (running || stepVisualized || Boolean(activeMicroFrame))} />
             </div>
-            {!running && monitor && <p className="ps-note">CPU 处于 STOP：程序不执行，梯形图不显示能流。点上方 RUN 运行，或按 Alt+S 单步执行。</p>}
+            {!running && monitor && (
+              <p className="ps-note">
+                {activeMicroFrame
+                  ? '当前处于 X 光逐段微步冻结模式：绿色实线实时展示到本程序段为止的能流状态，点「前进半步」继续推进。'
+                  : stepVisualized
+                    ? '当前保留最近一次「单步扫描 OB1」的能流冻结画面；继续点「单步」可推进下一周期，或点 RUN 恢复连续扫描。'
+                    : 'CPU 处于 STOP：程序不执行，梯形图不显示能流。点上方 RUN 运行，或点「单步 / 逐段微步」逐周期解剖。'}
+              </p>
+            )}
             <p className="ps-note subtle">梯形图较宽时可左右滑动；点上方带 %I 地址的触点也能切换输入。</p>
             <TiaLadder
               program={preset.program}
               tagDefs={defs}
-              tags={snapshot.tags}
-              evalSnapshot={snapshot.evalSnapshot}
-              monitoring={monitor && running}
+              tags={activeMicroFrame?.tagsSnapshot ?? snapshot.tags}
+              evalSnapshot={activeMicroFrame?.evalSnapshot ?? snapshot.evalSnapshot}
+              monitoring={monitor && (running || stepVisualized || Boolean(activeMicroFrame))}
               forced={cpu.forces}
               focusedNetwork={focusedNetwork}
               onToggleInputTag={handleToggleInputTag}

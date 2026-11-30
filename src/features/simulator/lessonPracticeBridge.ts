@@ -2,7 +2,7 @@ import type { SimPresetId } from '../../types/content';
 import type { TagValue } from '../../types/plc';
 
 export interface SimTelemetryEvent {
-  presetId: SimPresetId;
+  presetId: SimPresetId | 's7-1200-wiring';
   running: boolean;
   fieldInputs: Record<string, TagValue>;
   fieldOutputs: Record<string, TagValue>;
@@ -24,7 +24,7 @@ export function subscribeSimTelemetry(fn: TelemetryListener): () => void {
 }
 
 export interface PracticeAutoRule {
-  presetId: SimPresetId;
+  presetId: SimPresetId | 's7-1200-wiring';
   /** 对应 practice-task.steps 的 0-based 索引 */
   stepIndex: number;
   /** 自动验收通过时弹出的正向反馈 */
@@ -75,22 +75,34 @@ export const LESSON_PRACTICE_AUTO_RULES: Record<string, PracticeAutoRule[]> = {
   ],
   'l02-wiring-npn-pnp': [
     {
-      presetId: 'wiring-basics',
+      presetId: 's7-1200-wiring',
       stepIndex: 0,
-      toast: '已自动检测到急停拍下：安全回路立刻切断输出并点亮急停报警灯！',
+      toast: '已自动验证：1M=+24V 搭配 PNP 传感器两端同电位无压差，触发传感器也点不亮 %I0.3！',
       evaluate: (ev) =>
-        ev.running &&
-        !Boolean(ev.fieldInputs['EStop_NC_Field']) &&
-        Boolean(ev.fieldOutputs['Alarm_EStop_Lamp']),
+        Boolean(ev.fieldInputs['Common1M_Is_LPlus']) &&
+        Boolean(ev.fieldInputs['Sensor_Is_PNP']) &&
+        Boolean(ev.fieldInputs['Target_Present']) &&
+        !Boolean(ev.fieldOutputs['DI_Sensor_I03']),
     },
     {
-      presetId: 'wiring-basics',
+      presetId: 's7-1200-wiring',
       stepIndex: 1,
-      toast: '已自动检测到安全条件满足下的正常启动输出！',
+      toast: '已自动验证：1M 切回 0V (M) 后形成 24V 压差，PNP 传感器成功点亮输入绿灯！',
       evaluate: (ev) =>
         ev.running &&
-        Boolean(ev.fieldInputs['Start_NO_PB']) &&
-        Boolean(ev.fieldOutputs['Coil_Correct_Run']),
+        !Boolean(ev.fieldInputs['Common1M_Is_LPlus']) &&
+        Boolean(ev.fieldInputs['Sensor_Is_PNP']) &&
+        Boolean(ev.fieldInputs['Target_Present']) &&
+        Boolean(ev.fieldOutputs['DI_Sensor_I03']),
+    },
+    {
+      presetId: 's7-1200-wiring',
+      stepIndex: 2,
+      toast: '已自动验证急停断线安全机制：拍下急停后常闭输入立刻跌落为 0 并强制切断输出！',
+      evaluate: (ev) =>
+        Boolean(ev.fieldInputs['EStop_Latched']) &&
+        !Boolean(ev.fieldOutputs['DI_EStop_I02']) &&
+        !Boolean(ev.fieldOutputs['DQ_Motor_Q00']),
     },
   ],
   'l05-seal-in-jog': [
@@ -203,19 +215,28 @@ export const LESSON_PRACTICE_AUTO_RULES: Record<string, PracticeAutoRule[]> = {
     {
       presetId: 'ctu-batch-pack',
       stepIndex: 0,
-      toast: '已自动感应到光电触发信号让 CTU 计数器累加计数！',
-      evaluate: (ev) => ev.running && Number(ev.tags['Batch_CV'] ?? 0) >= 1,
+      toast: '已自动感应到光电触发信号让 CTU 计数器累加计数（Box_Count_CV 递增）！',
+      evaluate: (ev) => ev.running && Number(ev.tags['Box_Count_CV'] ?? 0) >= 1,
+    },
+    {
+      presetId: 'ctu-batch-pack',
+      stepIndex: 1,
+      toast: '已自动捕捉到满箱封箱动作（推箱气缸/满箱灯点亮）！',
+      evaluate: (ev) =>
+        ev.running &&
+        (Boolean(ev.fieldOutputs['Sealer_Cyl']) || Boolean(ev.fieldOutputs['Box_Full_Lamp'])),
     },
   ],
   'l13-analog-norm-scale': [
     {
       presetId: 'analog-scale-pid',
       stepIndex: 0,
-      toast: '已自动感应到模拟量通道变化并驱动执行机构联动！',
+      toast: '已自动感应到模拟量通道变化并驱动 NORM_X / SCALE_X 工程换算联动！',
       evaluate: (ev, mem) => {
-        const raw = Number(ev.fieldInputs['AI_Level_Raw'] ?? 0);
-        if (raw < 4000) mem['l13_low'] = true;
-        if (raw > 20000) mem['l13_high'] = true;
+        if (!ev.running) return false;
+        const raw = Number(ev.fieldInputs['AI_Level_Raw'] ?? 8294);
+        if (raw <= 4000) mem['l13_low'] = true;
+        if (raw >= 16000) mem['l13_high'] = true;
         return Boolean(mem['l13_low'] || mem['l13_high']);
       },
     },

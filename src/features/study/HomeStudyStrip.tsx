@@ -24,7 +24,7 @@ import { loadOnboardingProfile } from './OnboardingQuiz';
  * 首页「今日 5 分钟微任务」：
  * 消除新手“入口太多不知从哪点”的选择焦虑，把每天要做的事收拢成 3 个清晰、有进度反馈的小任务。
  */
-export const HomeStudyStrip: React.FC = () => {
+export const HomeStudyStrip: React.FC<{ profileRevision?: number }> = ({ profileRevision = 0 }) => {
   const st = useStudy();
   const { state } = useProgress();
   const deck = useMemo(() => buildDeck(), []);
@@ -35,7 +35,7 @@ export const HomeStudyStrip: React.FC = () => {
   const s = streak(st.days);
   const drillToday = loadTodayDrillProgress();
   const passedLad = loadPassedLadChallenges();
-  const profile = loadOnboardingProfile();
+  const profile = useMemo(() => loadOnboardingProfile(), [profileRevision]);
 
   const sortedLessons = useMemo(() => [...lessons].sort((a, b) => a.order - b.order), []);
   const nextLesson = useMemo(() => {
@@ -110,7 +110,9 @@ export const HomeStudyStrip: React.FC = () => {
               </div>
               <b>
                 {isBrandNewLearner
-                  ? '先读「第 0 讲」零基础准备'
+                  ? profile
+                    ? `按分班推荐：${profile.firstStepLabel}`
+                    : '先读「第 0 讲」零基础准备'
                   : `继续第 ${nextLesson?.order ?? 0} 讲：${nextLesson?.title ?? ''}`}
               </b>
               <span>点顶部「讲课模式」像听黑板课一样过一遍，中途自带小提问</span>
@@ -161,9 +163,15 @@ export const HomeStudyStrip: React.FC = () => {
             <div className="v32-mission-tip">
               <Sparkles size={13} />
               <span>小贴士：下面还有 30 秒分班小测，测完会自动帮你跳过已经会的基础内容。</span>
-              <a href="#track-planner-heading" className="v32-mission-anchor">
+              <button
+                type="button"
+                className="v32-mission-anchor"
+                onClick={() => {
+                  document.getElementById('track-planner-heading')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }}
+              >
                 <Compass size={13} /> 去测起点
-              </a>
+              </button>
             </div>
           )}
         </div>

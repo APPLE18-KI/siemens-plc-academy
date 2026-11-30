@@ -9,6 +9,7 @@ import {
   type TwinControlMode,
 } from './components/TwinShell';
 import { InteractiveWiringLab } from './components/InteractiveWiringLab';
+import { emitSimTelemetry } from '../simulator/lessonPracticeBridge';
 
 export interface TwinModelProps {
   runtime?: PlcRuntime;
@@ -270,6 +271,27 @@ export const S71200WiringTwin: React.FC<TwinModelProps> = ({ runtime, embedded =
       : cpuRun
         ? 'run'
         : 'stop';
+
+  // 向第 2 讲课内动手清单广播接线台实时状态，支持自动打勾验收
+  useEffect(() => {
+    emitSimTelemetry({
+      presetId: 's7-1200-wiring',
+      running: powerHealthy && cpuRun,
+      fieldInputs: {
+        Common1M_Is_LPlus: common1M === 'L+',
+        Sensor_Is_PNP: sensorType === 'PNP',
+        Target_Present: targetPresent,
+        EStop_Latched: eStopLatched,
+      },
+      fieldOutputs: {
+        DI_Sensor_I03: i03,
+        DI_EStop_I02: i02,
+        DQ_Motor_Q00: q00,
+        DQ_Fault_Q02: q02,
+      },
+      tags: {},
+    });
+  }, [powerHealthy, cpuRun, common1M, sensorType, targetPresent, eStopLatched, i03, i02, q00, q02]);
 
   const statusText = !powerHealthy
     ? 'POWER OFF'

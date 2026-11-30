@@ -304,8 +304,19 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
   return (
     <div className="app-shell">
-      {/* 无障碍隐藏锚点：键盘 Tab 首个聚焦元素，直达主内容区 */}
-      <a href="#main-content" className="skip-to-main">
+      {/* 无障碍隐藏锚点：键盘 Tab 首个聚焦元素，直达主内容区（阻止 HashRouter 哈希被覆盖） */}
+      <a
+        href="#main-content"
+        className="skip-to-main"
+        onClick={(e) => {
+          e.preventDefault();
+          const mainEl = document.getElementById('main-content');
+          if (mainEl) {
+            mainEl.focus();
+            mainEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }}
+      >
         跳至正文内容
       </a>
 

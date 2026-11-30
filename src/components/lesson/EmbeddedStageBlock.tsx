@@ -55,6 +55,9 @@ const SIM_QUICK_BETS: Record<SimPresetId, QuickBetDef> = {
 const SimQuickBetStrip: React.FC<{ preset: SimPresetId }> = ({ preset }) => {
   const def = SIM_QUICK_BETS[preset];
   const [picked, setPicked] = useState<number | null>(null);
+  useEffect(() => {
+    setPicked(null);
+  }, [preset]);
   if (!def) return null;
   const revealed = picked !== null;
   const ok = picked === def.answer;

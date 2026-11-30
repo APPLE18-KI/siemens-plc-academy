@@ -832,7 +832,11 @@ export function runLadderChallengeTestBench(
     }
 
     if (earlyOnTag) {
-      mismatches.push(`${earlyOnTag} 在延时未满前就提前变成了 1`);
+      mismatches.push(
+        phase.durationMs > 0
+          ? `${earlyOnTag} 在延时未满前就提前变成了 1`
+          : `${earlyOnTag} 在安全/触发条件未满足时就错误变成了 1`,
+      );
     }
 
     phaseResults.push({

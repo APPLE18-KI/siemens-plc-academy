@@ -443,17 +443,22 @@ export const LadderSandbox: React.FC = () => {
     setDrafts((prev) => prev.map((n) => (n.id === id ? updater(n) : n)));
   };
 
+  const [stepVisualized, setStepVisualized] = useState(false);
+
   const handleToggleRun = useCallback(() => {
     const isRunning = runtime.getMetrics?.().running ?? true;
+    setStepVisualized(false);
     runtime.setRunning?.(!isRunning);
   }, [runtime]);
 
   const handleSingleScan = useCallback(() => {
     if (runtime.getMetrics?.().running) runtime.setRunning?.(false);
     runtime.singleScan(intervalMs);
+    setStepVisualized(true);
   }, [runtime, intervalMs]);
 
   const handleReset = useCallback(() => {
+    setStepVisualized(false);
     runtime.reset();
     flashNotice('已复位沙盒 I/O、定时器与示波器缓冲。');
   }, [runtime, flashNotice]);
@@ -605,7 +610,7 @@ export const LadderSandbox: React.FC = () => {
               className={sandboxMode === 'challenge' ? 'is-on' : ''}
               onClick={() => handleSwitchMode('challenge')}
             >
-              <Trophy size={13} /> 6 关自动验收闯关 ({passedChallenges.length}/{LADDER_CHALLENGES.length})
+              <Trophy size={13} /> {LADDER_CHALLENGES.length} 关自动验收闯关 ({passedChallenges.length}/{LADDER_CHALLENGES.length})
             </button>
             <button
               type="button"
@@ -1084,7 +1089,7 @@ export const LadderSandbox: React.FC = () => {
             tagDefs={SANDBOX_TAG_DEFS}
             tags={snapshot.tags}
             evalSnapshot={snapshot.evalSnapshot}
-            running={snapshot.metrics.running}
+            running={snapshot.metrics.running || stepVisualized}
             focusedNetwork={focusedNetwork}
             onToggleInputTag={handleToggleInputFromCanvas}
           />

@@ -242,6 +242,7 @@ export const HomePage: React.FC = () => {
   const [activeTrackId, setActiveTrackId] = useState<CustomTrack['id']>(
     () => loadOnboardingProfile()?.trackId ?? 'beginner',
   );
+  const [onboardingRev, setOnboardingRev] = useState(0);
 
   const safeChapters = Array.isArray(chapters) && chapters.length > 0 ? chapters : FALLBACK_STAGES;
   const safeLessons = useMemo(
@@ -331,7 +332,7 @@ export const HomePage: React.FC = () => {
           <div>
             <div className="telemetry-eyebrow">
               <span className="telemetry-dot" />
-              西门子 S7-1200 · 互动实训与数字孪生 v3.0
+              西门子 S7-1200 · 互动实训与数字孪生 v3.2.1
             </div>
 
             <h1 className="hero-title">
@@ -490,7 +491,7 @@ export const HomePage: React.FC = () => {
         </div>
       </section>
 
-      <HomeStudyStrip />
+      <HomeStudyStrip profileRevision={onboardingRev} />
 
       {/* ==================== v3.0 起点自测与定制学习路线 ==================== */}
       <section className="home-section track-planner-section" aria-labelledby="track-planner-heading">
@@ -510,7 +511,12 @@ export const HomePage: React.FC = () => {
             </div>
           </div>
 
-          <OnboardingQuiz onResult={(trackId) => setActiveTrackId(trackId)} />
+          <OnboardingQuiz
+            onResult={(trackId) => {
+              setActiveTrackId(trackId);
+              setOnboardingRev((r) => r + 1);
+            }}
+          />
 
           <div className="track-planner-shell">
             <div className="track-switcher" role="tablist" aria-label="选择你的学习起点">

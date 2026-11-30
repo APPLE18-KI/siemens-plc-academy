@@ -11,7 +11,11 @@ import {
 } from 'lucide-react';
 import { CODING_CHALLENGES } from '../data/projectData';
 import { renderInline } from '../../../components/MarkdownRenderer';
-import { SclBlockBuilder } from '../components/SclBlockBuilder';
+import {
+  SclBlockBuilder,
+  buildSclFromFilled,
+  getSclSolutionFilled,
+} from '../components/SclBlockBuilder';
 
 interface ChallengesTabProps {
   passedIds: string[];
@@ -43,17 +47,23 @@ export const ChallengesTab: React.FC<ChallengesTabProps> = ({ passedIds, onPassC
     return init;
   });
   const [evalMap, setEvalMap] = useState<Record<string, EvalResult>>({});
+  const [filledMap, setFilledMap] = useState<Record<string, Record<string, string>>>({});
   const [editorMode, setEditorMode] = useState<'blocks' | 'code'>('blocks');
   const [showHint, setShowHint] = useState<boolean>(false);
   const [showSolution, setShowSolution] = useState<boolean>(false);
 
   const challenge = CODING_CHALLENGES[activeIdx];
+  const currentFilled = filledMap[challenge.id] ?? {};
   const currentCode = codeMap[challenge.id] ?? challenge.starterCode;
   const currentEval = evalMap[challenge.id];
   const isPassed = passedIds.includes(challenge.id);
 
   const handleEvaluate = () => {
-    const normalized = normalizeScl(currentCode);
+    const codeToEval =
+      editorMode === 'blocks' && Object.keys(currentFilled).length === 0
+        ? buildSclFromFilled(challenge.id, currentFilled) || currentCode
+        : currentCode;
+    const normalized = normalizeScl(codeToEval);
     const details = challenge.checks.map((chk) => ({
       label: chk.label,
       ok: chk.test(normalized),
@@ -70,6 +80,7 @@ export const ChallengesTab: React.FC<ChallengesTabProps> = ({ passedIds, onPassC
 
   const handleResetCode = () => {
     setCodeMap((prev) => ({ ...prev, [challenge.id]: challenge.starterCode }));
+    setFilledMap((prev) => ({ ...prev, [challenge.id]: {} }));
     setEvalMap((prev) => {
       const next = { ...prev };
       delete next[challenge.id];
@@ -78,6 +89,8 @@ export const ChallengesTab: React.FC<ChallengesTabProps> = ({ passedIds, onPassC
   };
 
   const handleApplySolution = () => {
+    const solFilled = getSclSolutionFilled(challenge.id);
+    setFilledMap((prev) => ({ ...prev, [challenge.id]: solFilled }));
     setCodeMap((prev) => ({ ...prev, [challenge.id]: challenge.solutionCode }));
     setShowSolution(true);
   };
@@ -200,9 +213,11 @@ export const ChallengesTab: React.FC<ChallengesTabProps> = ({ passedIds, onPassC
           {editorMode === 'blocks' ? (
             <SclBlockBuilder
               challengeId={challenge.id}
-              onCodeChange={(assembled) =>
-                setCodeMap((prev) => ({ ...prev, [challenge.id]: assembled }))
-              }
+              filled={currentFilled}
+              onFilledChange={(nextFilled, assembled) => {
+                setFilledMap((prev) => ({ ...prev, [challenge.id]: nextFilled }));
+                setCodeMap((prev) => ({ ...prev, [challenge.id]: assembled }));
+              }}
             />
           ) : (
             <>

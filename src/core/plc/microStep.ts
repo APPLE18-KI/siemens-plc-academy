@@ -1,6 +1,10 @@
 import type { TagDef, TagValue } from '../../types/plc';
-import { createLadderInternalState, evaluateLadderProgram } from './ladderEvaluator';
-import type { LadderProgram } from './types';
+import {
+  createLadderInternalState,
+  evaluateLadderProgram,
+  type LadderInternalState,
+} from './ladderEvaluator';
+import type { LadderEvalSnapshot, LadderProgram } from './types';
 
 export interface MicroTagDiff {
   tag: string;
@@ -17,6 +21,8 @@ export interface MicroStepFrame {
   narration: string;
   networkNumber: number | null;
   diffs: MicroTagDiff[];
+  tagsSnapshot: Record<string, TagValue>;
+  evalSnapshot?: LadderEvalSnapshot;
 }
 
 function fmtVal(v: TagValue | undefined): string {
@@ -60,10 +66,21 @@ export function buildCycleMicroTrace(
   forces: Record<string, TagValue>,
   dtMs: number,
   nextCycleNumber: number,
+  initialInternal?: LadderInternalState,
 ): MicroStepFrame[] {
   const frames: MicroStepFrame[] = [];
   const simTags: Record<string, TagValue> = { ...currentTags };
-  const internal = createLadderInternalState();
+  const internal: LadderInternalState = initialInternal
+    ? {
+        edges: { ...initialInternal.edges },
+        timers: Object.fromEntries(
+          Object.entries(initialInternal.timers).map(([k, v]) => [k, { ...v }]),
+        ),
+        counters: Object.fromEntries(
+          Object.entries(initialInternal.counters).map(([k, v]) => [k, { ...v }]),
+        ),
+      }
+    : createLadderInternalState();
 
   const inputDefs = tagDefs.filter((d) => d.area === 'I' || d.address.startsWith('%I'));
   const outputDefs = tagDefs.filter((d) => d.area === 'Q' || d.address.startsWith('%Q'));
@@ -85,12 +102,18 @@ export function buildCycleMicroTrace(
         : 'CPU 一次性读取所有外部按钮与传感器并锁存到 PII 输入映像区（本周期输入状态与上一周期一致）。',
     networkNumber: null,
     diffs: piiDiffs,
+    tagsSnapshot: { ...simTags },
   });
 
-  // Step 1..N: 逐个程序段从上到下顺序求值
+  // Step 1..N: 逐个程序段从上到下顺序求值，累积合并能流快照让梯形图逐段亮起
+  const mergedNodeStates: LadderEvalSnapshot['nodeStates'] = {};
+  const mergedBranchStates: LadderEvalSnapshot['branchStates'] = {};
+  const mergedNetworkEnergized: LadderEvalSnapshot['networkEnergized'] = {};
+  let latestEvalSnap: LadderEvalSnapshot | undefined;
+
   program.networks.forEach((nw, idx) => {
     const beforeNw = { ...simTags };
-    evaluateLadderProgram(
+    const partialSnap = evaluateLadderProgram(
       { ...program, networks: [nw] },
       simTags,
       tagDefs,
@@ -104,6 +127,15 @@ export function buildCycleMicroTrace(
         durationMs: 0.1,
       },
     );
+    Object.assign(mergedNodeStates, partialSnap.nodeStates);
+    Object.assign(mergedBranchStates, partialSnap.branchStates);
+    Object.assign(mergedNetworkEnergized, partialSnap.networkEnergized);
+    latestEvalSnap = {
+      ...partialSnap,
+      nodeStates: { ...mergedNodeStates },
+      branchStates: { ...mergedBranchStates },
+      networkEnergized: { ...mergedNetworkEnergized },
+    };
     const nwDiffs = diffMaps(beforeNw, simTags, tagDefs);
     frames.push({
       stepIndex: idx + 1,
@@ -115,6 +147,8 @@ export function buildCycleMicroTrace(
           : `CPU 算完程序段 ${nw.number}，输出与中间标志保持原值不变，继续向下扫描下一段。`,
       networkNumber: nw.number,
       diffs: nwDiffs,
+      tagsSnapshot: { ...simTags },
+      evalSnapshot: latestEvalSnap,
     });
   });
 
@@ -136,6 +170,8 @@ export function buildCycleMicroTrace(
         : '全部程序段执行完毕，CPU 将最终 PIQ 映像刷写到外部输出端子（外部指示灯与执行器状态保持不变）。',
     networkNumber: null,
     diffs: piqDiffs,
+    tagsSnapshot: { ...simTags },
+    evalSnapshot: latestEvalSnap,
   });
 
   return frames;

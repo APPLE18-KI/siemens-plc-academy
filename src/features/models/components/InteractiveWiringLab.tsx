@@ -132,7 +132,7 @@ const WIRING_LEVELS: WiringLevel[] = [
       { id: 'BG1_BK', label: '黑线 BK', sub: 'NPN 输出 0V', x: 248, y: 132, group: 'field', colorHint: '#94a3b8' },
       { id: 'BG1_BU', label: '蓝线 BU', sub: '传感器 0V', x: 248, y: 190, group: 'field', colorHint: '#3b82f6' },
       { id: 'CPU_1M', label: '1M 公共端', sub: '源型要接哪?', x: 472, y: 74, group: 'di', colorHint: '#38bdf8' },
-      { id: 'CPU_I01', label: '%I0.1', sub: '光电输入点', x: 556, y: 132, group: 'di', colorHint: '#10b981' },
+      { id: 'CPU_I01', label: '%I0.1', sub: '光电输入点', x: 556, y: 74, group: 'di', colorHint: '#10b981' },
     ],
     solutionWires: [
       ['PSU_L+', 'BG1_BN'],
@@ -188,6 +188,7 @@ export const InteractiveWiringLab: React.FC = () => {
   const [wires, setWires] = useState<WireEdge[]>([]);
   const [pendingFrom, setPendingFrom] = useState<string | null>(null);
   const [breakerClosed, setBreakerClosed] = useState(true);
+  const [breakerTripped, setBreakerTripped] = useState(false);
   const [sb1Held, setSb1Held] = useState(false);
   const [sensorOn, setSensorOn] = useState(false);
   const [showHint, setShowHint] = useState(false);
@@ -196,141 +197,190 @@ export const InteractiveWiringLab: React.FC = () => {
   const level = WIRING_LEVELS[levelIdx];
   const termMap = useMemo(() => new Map(level.terminals.map((t) => [t.id, t])), [level.terminals]);
 
-  // 真实电路拓扑求值（含短路保护 + 光耦双端压差 + 传感器供电 + 3L+ 供电校验）
+  // 真实电路拓扑求值（同时校验“静态未触发”与“当前触发”两种状态，防止跳过按钮/传感器/PLC输出作弊通关）
   const circuit = useMemo(() => {
-    const extra: Array<[string, string]> = [];
-    if (sb1Held && termMap.has('SB1_A') && termMap.has('SB1_B')) {
-      extra.push(['SB1_A', 'SB1_B']);
-    }
+    const evalState = (sb1Closed: boolean, bgTriggered: boolean, powered: boolean) => {
+      const extra: Array<[string, string]> = [];
+      if (sb1Closed && termMap.has('SB1_A') && termMap.has('SB1_B')) {
+        extra.push(['SB1_A', 'SB1_B']);
+      }
+      const baseAdj = buildAdjacency(wires, extra);
+      const plusNodes = getReachable(baseAdj, 'PSU_L+');
+      const minusNodes = getReachable(baseAdj, 'PSU_M');
+      const directShort = plusNodes.has('PSU_M');
 
-    // 第一遍拓扑：判断纯导线/开关是否把 L+ 直接短接到 M
-    const baseAdj = buildAdjacency(wires, extra);
-    const plusNodes = getReachable(baseAdj, 'PSU_L+');
-    const minusNodes = getReachable(baseAdj, 'PSU_M');
+      const bgPowered = plusNodes.has('BG1_BN') && minusNodes.has('BG1_BU');
+      if (bgPowered && bgTriggered) {
+        extra.push(['BG1_BK', 'PSU_M']);
+      }
 
-    const directShort = plusNodes.has('PSU_M');
+      const adj = buildAdjacency(wires, extra);
+      const plus2 = getReachable(adj, 'PSU_L+');
+      const minus2 = getReachable(adj, 'PSU_M');
+      const shorted = directShort || plus2.has('PSU_M');
+      const energized = powered && !shorted;
 
-    // 检查 NPN 传感器是否供电并触发（NPN 触发时黑线拉到 0V，注意若黑线直接短接 L+ 也会触发短路！）
-    const bgPowered = plusNodes.has('BG1_BN') && minusNodes.has('BG1_BU');
-    const bgActive = bgPowered && sensorOn;
-    if (bgActive) {
-      extra.push(['BG1_BK', 'PSU_M']);
-    }
+      const potential = (id: string): '+' | '-' | null => {
+        if (!energized) return null;
+        if (plus2.has(id)) return '+';
+        if (minus2.has(id)) return '-';
+        return null;
+      };
 
-    const adjWithSensor = buildAdjacency(wires, extra);
-    const plus2 = getReachable(adjWithSensor, 'PSU_L+');
-    const minus2 = getReachable(adjWithSensor, 'PSU_M');
-    const shorted = directShort || plus2.has('PSU_M');
+      const p1M = potential('CPU_1M');
+      const pI00 = potential('CPU_I00');
+      const pI01 = potential('CPU_I01');
+      const i00On = Boolean(p1M && pI00 && p1M !== pI00);
+      const i01On = Boolean(p1M && pI01 && p1M !== pI01);
 
-    const energized = breakerClosed && !shorted;
+      // 检测 HL1 是否被绕过 %Q0.0 直接跨接在 24V 电源上常亮
+      const hlDirectA = potential('HL1_A');
+      const hlDirectB = potential('HL1_B');
+      const hlBypassedOn = Boolean(hlDirectA && hlDirectB && hlDirectA !== hlDirectB);
 
-    // 某节点电位：'+' | '-' | null
-    const potential = (id: string): '+' | '-' | null => {
-      if (!energized) return null;
-      if (plus2.has(id)) return '+';
-      if (minus2.has(id)) return '-';
-      return null;
+      const p3L = potential('CPU_3L+');
+      const q00Has24V = i00On && p3L === '+';
+      let hlControlledOn = false;
+      let q00Shorted = false;
+      if (q00Has24V && termMap.has('CPU_Q00')) {
+        const qReach = getReachable(adj, 'CPU_Q00');
+        if (qReach.has('PSU_M')) {
+          q00Shorted = true;
+        } else {
+          // 必须一端经 %Q0.0 得 +24V，另一端回电源 M (0V)
+          const aFromQ = qReach.has('HL1_A');
+          const bFromQ = qReach.has('HL1_B');
+          if ((aFromQ && potential('HL1_B') === '-') || (bFromQ && potential('HL1_A') === '-')) {
+            hlControlledOn = true;
+          }
+        }
+      }
+
+      const totalShorted = shorted || q00Shorted;
+      return {
+        totalShorted,
+        energized: powered && !totalShorted,
+        bgPowered: bgPowered && powered && !totalShorted,
+        p1M,
+        pI00,
+        pI01,
+        p3L,
+        i00On: i00On && !totalShorted,
+        i01On: i01On && !totalShorted,
+        q00Has24V: q00Has24V && !totalShorted,
+        hlControlledOn: hlControlledOn && !totalShorted,
+        hlBypassedOn: hlBypassedOn && !totalShorted,
+        hl1On: (hlControlledOn || hlBypassedOn) && !totalShorted,
+      };
     };
 
-    const p1M = potential('CPU_1M');
-    const pI00 = potential('CPU_I00');
-    const pI01 = potential('CPU_I01');
+    const cur = evalState(sb1Held, sensorOn, breakerClosed);
+    // 静态未按按钮 / 未放工件时的电路（仅在通电无短路时用于检测“跳线常亮作弊”）
+    const rest = evalState(false, false, breakerClosed);
+    const hasShortWireNow = evalState(sb1Held, sensorOn, true).totalShorted;
 
-    const i00On = Boolean(p1M && pI00 && p1M !== pI00);
-    const i01On = Boolean(p1M && pI01 && p1M !== pI01);
-
-    // Level 2：PLC 内部程序把 %I0.0 映射到 %Q0.0；若 3L+ 接通 +24V，则 %Q0.0 输出 +24V
-    const p3L = potential('CPU_3L+');
-    const q00Has24V = i00On && p3L === '+';
-    let hl1On = false;
-    let q00Shorted = false;
-    if (q00Has24V && termMap.has('CPU_Q00')) {
-      const qReach = getReachable(adjWithSensor, 'CPU_Q00');
-      if (qReach.has('PSU_M')) {
-        q00Shorted = true;
-      } else {
-        const hlA = qReach.has('HL1_A') ? '+' : potential('HL1_A');
-        const hlB = qReach.has('HL1_B') ? '+' : potential('HL1_B');
-        hl1On = Boolean(hlA && hlB && hlA !== hlB);
-      }
-    }
-
-    const totalShorted = shorted || q00Shorted;
+    const sb1Bypassed = breakerClosed && !cur.totalShorted && level.id !== 'wire-3-npn-sensor' && rest.i00On;
+    const bgBypassed = breakerClosed && !cur.totalShorted && level.id === 'wire-3-npn-sensor' && rest.i01On;
+    const hlBypassed = breakerClosed && !cur.totalShorted && level.id === 'wire-2-full-io' && (cur.hlBypassedOn || rest.hlBypassedOn);
 
     // 智能电工诊断提示
     let diagnosis = '点击任意两个接线端子即可拉出一根导线；点击已有导线可拆除。';
     let diagTone: 'info' | 'ok' | 'warn' | 'err' = 'info';
 
-    if (totalShorted) {
-      diagnosis =
-        '⚡ 检测到 24V 正负极直接短路（无负载直连）！空开 QF1 已瞬时跳闸断电保护。请点击拆除短路导线后再点「合闸复位」！';
-      diagTone = 'err';
+    if (cur.totalShorted || (breakerTripped && !breakerClosed)) {
+      diagnosis = hasShortWireNow
+        ? '⚡ 检测到 24V 正负极直接短路（无负载直连）！空开 QF1 已瞬时跳闸断电保护。请先点击拆除红色短路导线，再点「合闸复位 QF1」！'
+        : '⚠️ 空开 QF1 此前因短路跳闸，目前短路导线已拆除！请点下方「合闸复位 QF1」恢复供电。';
+      diagTone = hasShortWireNow ? 'err' : 'warn';
     } else if (!breakerClosed) {
-      diagnosis = '断路器 QF1 当前处于分闸断电状态（接线最安全！），连好线后点上方「合闸通电」测试。';
+      diagnosis = '断路器 QF1 当前处于分闸断电状态（接线最安全！），连好线后点上方「合上空开 QF1」测试。';
+      diagTone = 'warn';
+    } else if (sb1Bypassed) {
+      diagnosis = '⚠️ 跳过了启动按钮 SB1！你把电源直接短接到了 %I0.0，导致没按按钮灯就常亮、无法控制，请先拆线并串联经过 SB1。';
+      diagTone = 'warn';
+    } else if (hlBypassed) {
+      diagnosis = '⚠️ 指示灯 HL1 直接接在 24V 电源上常亮了，未经过 PLC 输出 %Q0.0 控制！请把灯的进线改接到 %Q0.0。';
+      diagTone = 'warn';
+    } else if (bgBypassed) {
+      diagnosis = '⚠️ 跳过了 NPN 光电传感器黑线！你把 %I0.1 直接接到了 0V，导致没放工件输入就常亮，请改接经过黑线 BK。';
       diagTone = 'warn';
     } else if (level.id === 'wire-1-pnp-di') {
-      if (i00On) {
+      if (sb1Held && cur.i00On) {
         diagnosis = '🎉 接线完全正确！+24V 经 SB1 进入 %I0.0，再从 1M 流回 0V (M)，双向光耦导通，%I0.0 输入绿灯已点亮！';
         diagTone = 'ok';
-      } else if (sb1Held && pI00 === '+' && !p1M) {
+      } else if (sb1Held && cur.pI00 === '+' && !cur.p1M) {
         diagnosis = '⚠️ 差一步！按钮已经把 +24V 送到 %I0.0 了，但公共端 1M 还悬空没接到 0V (M)，电流形不成闭合回路！';
         diagTone = 'warn';
-      } else if (sb1Held && pI00 === '+' && p1M === '+') {
+      } else if (sb1Held && cur.pI00 === '+' && cur.p1M === '+') {
         diagnosis = '⚠️ 极性错了！%I0.0 和 1M 两端现在都是 +24V（没有压差），请把 1M 改接到 0V (M)！';
         diagTone = 'warn';
       } else if (wires.length >= 3 && !sb1Held) {
-        diagnosis = '线路已就绪，现在点击下方「按住测试 SB1」验收输入灯是否点亮！';
+        diagnosis = '线路已就绪，现在点击下方「按下测试 SB1 按钮」验收输入灯是否点亮！';
         diagTone = 'info';
       }
     } else if (level.id === 'wire-2-full-io') {
-      if (i00On && hl1On) {
-        diagnosis = '🎉 完美通关！输入回路点亮 %I0.0，CPU 通过 3L+ 驱动 %Q0.0，电流经指示灯 HL1 回到 M，全回路导通！';
+      if (sb1Held && cur.i00On && cur.hlControlledOn) {
+        diagnosis = '🎉 完美通关！输入回路点亮 %I0.0，CPU 通过 3L+ 驱动 %Q0.0，电流经指示灯 HL1 回到 M，全回路受控导通！';
         diagTone = 'ok';
-      } else if (i00On && !p3L) {
+      } else if (cur.i00On && !cur.p3L) {
         diagnosis = '⚠️ 输入 %I0.0 已经亮了，但现场灯 HL1 没亮：检查底部输出电源端 3L+ 是否已经接到 +24V (L+)！';
         diagTone = 'warn';
-      } else if (i00On && p3L === '+' && !hl1On) {
+      } else if (cur.i00On && cur.p3L === '+' && !cur.hlControlledOn) {
         diagnosis = '⚠️ %Q0.0 已有 +24V 输出，请把 %Q0.0 接到 HL1 一端，另一端回 0V (M)！';
         diagTone = 'warn';
-      } else if (sb1Held && pI00 === '+' && !p1M) {
+      } else if (sb1Held && cur.pI00 === '+' && !cur.p1M) {
         diagnosis = '⚠️ 输入回路还没闭合：请把 1M 公共端接到 0V (M)！';
         diagTone = 'warn';
       }
     } else if (level.id === 'wire-3-npn-sensor') {
-      if (i01On) {
+      if (sensorOn && cur.bgPowered && cur.i01On) {
         diagnosis = '🎉 源型接线通关！1M 接 +24V，NPN 传感器触发时黑线拉低至 0V，电流从 1M 流向 %I0.1 再回传感器负极，%I0.1 成功点亮！';
         diagTone = 'ok';
-      } else if (sensorOn && !bgPowered) {
+      } else if (sensorOn && !cur.bgPowered) {
         diagnosis = '⚠️ 光电传感器还没通电：请确保棕线 (BN) 接 +24V (L+)、蓝线 (BU) 接 0V (M)！';
         diagTone = 'warn';
-      } else if (sensorOn && bgPowered && pI01 === '-' && p1M === '-') {
+      } else if (sensorOn && cur.bgPowered && cur.pI01 === '-' && cur.p1M === '-') {
         diagnosis = '⚠️ 极性接反了！NPN 黑线触发时输出 0V，现在 1M 也接在 0V (M)（两边都是 0V 没压差），请把 1M 改接到 +24V (L+)！';
         diagTone = 'warn';
-      } else if (sensorOn && bgPowered && pI01 === '-' && !p1M) {
+      } else if (sensorOn && cur.bgPowered && cur.pI01 === '-' && !cur.p1M) {
         diagnosis = '⚠️ 黑线已把 0V 送到 %I0.1，但 1M 公共端还悬空！NPN 传感器请把 1M 接到 +24V (L+)。';
         diagTone = 'warn';
       }
     }
 
     const levelPassed =
-      !totalShorted &&
-      ((level.id === 'wire-1-pnp-di' && i00On) ||
-        (level.id === 'wire-2-full-io' && i00On && hl1On) ||
-        (level.id === 'wire-3-npn-sensor' && i01On));
+      breakerClosed &&
+      !cur.totalShorted &&
+      !sb1Bypassed &&
+      !bgBypassed &&
+      !hlBypassed &&
+      ((level.id === 'wire-1-pnp-di' && sb1Held && cur.i00On) ||
+        (level.id === 'wire-2-full-io' && sb1Held && cur.i00On && cur.hlControlledOn) ||
+        (level.id === 'wire-3-npn-sensor' && sensorOn && cur.bgPowered && cur.i01On));
 
     return {
-      shorted: totalShorted,
-      energized: breakerClosed && !totalShorted,
-      i00On,
-      i01On,
-      q00Has24V: q00Has24V && !totalShorted,
-      hl1On: hl1On && !totalShorted,
-      bgPowered: bgPowered && breakerClosed && !totalShorted,
+      shorted: cur.totalShorted || (breakerTripped && hasShortWireNow),
+      rawShorted: cur.totalShorted,
+      energized: cur.energized,
+      i00On: cur.i00On,
+      i01On: cur.i01On,
+      q00Has24V: cur.q00Has24V,
+      hl1On: cur.hl1On,
+      bgPowered: cur.bgPowered,
       diagnosis,
       diagTone,
       levelPassed,
     };
-  }, [wires, sb1Held, sensorOn, breakerClosed, level.id, termMap]);
+  }, [wires, sb1Held, sensorOn, breakerClosed, breakerTripped, level.id, termMap]);
+
+  // 真实空开跳闸锁存：通电状态下一旦检测到短路，QF1 瞬时自动脱扣分闸，必须拆线后再手动合闸复位
+  React.useEffect(() => {
+    if (breakerClosed && circuit.rawShorted) {
+      haptic('error');
+      setBreakerClosed(false);
+      setBreakerTripped(true);
+    }
+  }, [breakerClosed, circuit.rawShorted]);
 
   // 通关自动记入本机勋章
   React.useEffect(() => {
@@ -366,6 +416,7 @@ export const InteractiveWiringLab: React.FC = () => {
     setWires([]);
     setPendingFrom(null);
     setBreakerClosed(true);
+    setBreakerTripped(false);
     setSb1Held(false);
     setSensorOn(false);
     setShowHint(false);
@@ -374,6 +425,7 @@ export const InteractiveWiringLab: React.FC = () => {
   const applySolution = () => {
     haptic('success');
     setBreakerClosed(true);
+    setBreakerTripped(false);
     setPendingFrom(null);
     setWires(
       level.solutionWires.map(([a, b]) => ({
@@ -442,11 +494,11 @@ export const InteractiveWiringLab: React.FC = () => {
             width="80"
             height="28"
             rx="6"
-            fill={circuit.shorted ? 'rgba(239,68,68,0.28)' : breakerClosed ? 'rgba(16,185,129,0.22)' : 'rgba(148,163,184,0.16)'}
-            stroke={circuit.shorted ? '#ef4444' : breakerClosed ? '#10b981' : '#64748b'}
+            fill={circuit.shorted || breakerTripped ? 'rgba(239,68,68,0.28)' : breakerClosed ? 'rgba(16,185,129,0.22)' : 'rgba(148,163,184,0.16)'}
+            stroke={circuit.shorted || breakerTripped ? '#ef4444' : breakerClosed ? '#10b981' : '#64748b'}
           />
           <text x="78" y="120" textAnchor="middle" fill="#f8fafc" fontSize="11" fontWeight="700">
-            {circuit.shorted ? '⚡ QF1 跳闸' : breakerClosed ? 'QF1 已合闸' : 'QF1 已断电'}
+            {circuit.shorted || (breakerTripped && !breakerClosed) ? '⚡ QF1 跳闸' : breakerClosed ? 'QF1 已合闸' : 'QF1 已断电'}
           </text>
 
           {/* 中间现场元件区 */}
@@ -455,23 +507,30 @@ export const InteractiveWiringLab: React.FC = () => {
             {level.id === 'wire-3-npn-sensor' ? '现场 NPN 三线光电传感器 BG1' : '现场控制柜元件（按钮 / 指示灯）'}
           </text>
 
-          {/* SB1 按钮图形 */}
-          {termMap.has('SB1_A') && (
-            <g>
-              <line
-                x1="242"
-                y1="74"
-                x2="320"
-                y2={sb1Held ? 74 : 58}
-                stroke={sb1Held ? '#10b981' : '#f59e0b'}
-                strokeWidth="3"
-                strokeLinecap="round"
-              />
-              <text x="281" y="108" textAnchor="middle" fill={sb1Held ? '#34d399' : '#94a3b8'} fontSize="10.5" fontWeight="600">
-                {sb1Held ? 'SB1 已按下（导通）' : 'SB1 常开（未按下）'}
-              </text>
-            </g>
-          )}
+          {/* SB1 按钮图形（自动对齐当前关卡 SB1_A / SB1_B 端子坐标） */}
+          {(() => {
+            const sbA = termMap.get('SB1_A');
+            const sbB = termMap.get('SB1_B');
+            if (!sbA || !sbB) return null;
+            const midX = (sbA.x + sbB.x) / 2;
+            const y = sbA.y;
+            return (
+              <g>
+                <line
+                  x1={sbA.x + 12}
+                  y1={y}
+                  x2={sbB.x - 12}
+                  y2={sb1Held ? y : y - 16}
+                  stroke={sb1Held ? '#10b981' : '#f59e0b'}
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+                <text x={midX} y={y + 36} textAnchor="middle" fill={sb1Held ? '#34d399' : '#94a3b8'} fontSize="10.5" fontWeight="600">
+                  {sb1Held ? 'SB1 已按下（导通）' : 'SB1 常开（未按下）'}
+                </text>
+              </g>
+            );
+          })()}
 
           {/* HL1 指示灯图形 */}
           {termMap.has('HL1_A') && (
@@ -628,13 +687,23 @@ export const InteractiveWiringLab: React.FC = () => {
 
           <button
             type="button"
-            className={`dt-btn ${!breakerClosed || circuit.shorted ? 'dt-btn--danger' : ''}`}
+            className={`dt-btn ${!breakerClosed || circuit.shorted || breakerTripped ? 'dt-btn--danger' : ''}`}
             onClick={() => {
               haptic('tap');
-              setBreakerClosed((v) => !v);
+              if (breakerClosed) {
+                setBreakerClosed(false);
+                setBreakerTripped(false);
+              } else {
+                setBreakerTripped(false);
+                setBreakerClosed(true);
+              }
             }}
           >
-            {breakerClosed ? '拉下空开 QF1（断电接线）' : '合上空开 QF1（上电试车）'}
+            {breakerClosed
+              ? '拉下空开 QF1（断电接线）'
+              : breakerTripped
+                ? '合闸复位 QF1（解除跳闸）'
+                : '合上空开 QF1（上电试车）'}
           </button>
 
           <button type="button" className="dt-btn" onClick={() => setShowHint((v) => !v)}>
@@ -654,6 +723,8 @@ export const InteractiveWiringLab: React.FC = () => {
               setPendingFrom(null);
               setSb1Held(false);
               setSensorOn(false);
+              setBreakerTripped(false);
+              setBreakerClosed(true);
             }}
           >
             <Trash2 size={14} />
